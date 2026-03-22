@@ -22,6 +22,14 @@
 #define EOC_MARK 0x0FFFFFF8
 #define BAD_CLUSTER 0x0FFFFFF7
 #define FAT_ENTRY_MASK 0x0FFFFFFF
+#define ATTR_READ_ONLY  0x01
+#define ATTR_HIDDEN     0x02
+#define ATTR_SYSTEM     0x04
+#define ATTR_VOLUME_ID  0x08
+#define ATTR_DIRECTORY  0x10
+#define ATTR_ARCHIVE    0x20
+#define ATTR_LONG_NAME  (ATTR_READ_ONLY | ATTR_HIDDEN | ATTR_SYSTEM | ATTR_VOLUME_ID)
+#define ATTR_LONG_NAME_MASK (ATTR_LONG_NAME | ATTR_DIRECTORY | ATTR_ARCHIVE)
 
 #pragma pack(push, 1)
 typedef struct {
@@ -65,6 +73,36 @@ typedef struct {
     uint8_t  FSI_Reserved2[12];
     uint32_t FSI_TrailSig;
 } FSInfo;
+#pragma pack(pop)
+
+#pragma pack(push, 1)
+typedef struct {
+    uint8_t  DIR_Name[11];
+    uint8_t  DIR_Attr;
+    uint8_t  DIR_NTRes;
+    uint8_t  DIR_CrtTimeTenth;
+    uint16_t DIR_CrtTime;
+    uint16_t DIR_CrtDate;
+    uint16_t DIR_LstAccDate;
+    uint16_t DIR_FstClusHI;
+    uint16_t DIR_WrtTime;
+    uint16_t DIR_WrtDate;
+    uint16_t DIR_FstClusLO;
+    uint32_t DIR_FileSize;
+} DirEntry;
+#pragma pack(pop)
+
+#pragma pack(push, 1)
+typedef struct {
+    uint8_t  LDIR_Ord;
+    uint8_t  LDIR_Name1[10];
+    uint8_t  LDIR_Attr;
+    uint8_t  LDIR_Type;
+    uint8_t  LDIR_Chksum;
+    uint8_t  LDIR_Name2[12];
+    uint16_t LDIR_FstClusLO;
+    uint8_t  LDIR_Name3[4];
+} LongDirEntry;
 #pragma pack(pop)
 
 // Open a disk image file, returning the file descriptor
@@ -154,6 +192,68 @@ void test_fat_operations(int fd, const BootSector *bs) {
     }
     printf("\n");
 }
+// Forward declaration for mutual recursion
+void read_directory(int fd, uint32_t startCluster, const BootSector *bs, int depth);
+
+// Format an 8.3 short filename into a null-terminated string
+void format_short_name(const uint8_t *dirName, char *outBuffer) {
+    int outIdx = 0;
+    for (int i = 0; i < 8 && dirName[i] != ' '; i++) {
+        outBuffer[outIdx++] = dirName[i];
+    }
+    if (dirName[8] != ' ') {
+        outBuffer[outIdx++] = '.';
+        for (int i = 8; i < 11 && dirName[i] != ' '; i++) {
+            outBuffer[outIdx++] = dirName[i];
+        }
+    }
+    outBuffer[outIdx] = '\0';
+}
+
+// Process a single directory entry and trigger recursion if it's a folder
+void process_dir_entry(int fd, const DirEntry *entry, const BootSector *bs, int depth) {
+    if (entry->DIR_Name[0] == 0xE5 || entry->DIR_Name[0] == 0x05) return;
+    if ((entry->DIR_Attr & ATTR_LONG_NAME_MASK) == ATTR_LONG_NAME) return;
+    if ((entry->DIR_Attr & ATTR_VOLUME_ID) && !(entry->DIR_Attr & ATTR_DIRECTORY)) return;
+
+    char name[13];
+    format_short_name(entry->DIR_Name, name);
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return;
+
+    for (int i = 0; i < depth; i++) {
+    printf("-");
+    }
+    if (entry->DIR_Attr & ATTR_DIRECTORY) {
+        printf("Directory: %s\n", name);
+        uint32_t fstClus = ((uint32_t)entry->DIR_FstClusHI << 16) | entry->DIR_FstClusLO;
+        read_directory(fd, fstClus, bs, depth + 1);
+    } else {
+        printf("File: %s\n", name);
+    }
+}
+
+// Read all entries in a directory cluster chain recursively
+void read_directory(int fd, uint32_t startCluster, const BootSector *bs, int depth) {
+    uint32_t curClus = startCluster;
+    uint32_t dataSec = bs->BPB_RsvdSecCnt + (bs->BPB_NumFATs * bs->BPB_FATSz32);
+    uint32_t clusBytes = bs->BPB_SecPerClus * bs->BPB_BytsPerSec;
+    uint8_t *buf = malloc(clusBytes);
+
+    while (!is_end_of_chain(curClus) && !is_bad_cluster(curClus)) {
+        uint32_t firstSec = ((curClus - 2) * bs->BPB_SecPerClus) + dataSec;
+        for (int i = 0; i < bs->BPB_SecPerClus; i++) {
+            read_sector(fd, firstSec + i, buf + (i * bs->BPB_BytsPerSec), bs->BPB_BytsPerSec);
+        }
+
+        DirEntry *entries = (DirEntry *)buf;
+        for (uint32_t i = 0; i < clusBytes / sizeof(DirEntry); i++) {
+            if (entries[i].DIR_Name[0] == 0x00) { free(buf); return; }
+            process_dir_entry(fd, &entries[i], bs, depth);
+        }
+        curClus = read_fat_entry(fd, curClus, bs);
+    }
+    free(buf);
+}
 
 // Main entry point to parse arguments and route commands
 int main(int argc, char *argv[]) {
@@ -178,8 +278,10 @@ int main(int argc, char *argv[]) {
 
     if (strcmp(argv[2], "info") == 0) {
         print_drive_info(bs, fsi);
-        printf("\n--- Phase 2 Test ---\n");
-        test_fat_operations(fd, bs);
+    } else if (strcmp(argv[2], "list") == 0) {
+        read_directory(fd, bs->BPB_RootClus, bs, 0);
+    } else {
+        fprintf(stderr, "Unknown command: %s\n", argv[2]);
     }
 
     close_disk_image(fd);
