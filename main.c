@@ -378,6 +378,12 @@ int main(int argc, char *argv[]) {
         print_drive_info(bs, fsi);
     } else if (strcmp(argv[2], "list") == 0) {
         read_directory(fd, bs->BPB_RootClus, bs, 0);
+    } else if (strcmp(argv[2], "get") == 0) {
+        if (argc < 4) {
+            fprintf(stderr, "Usage: %s <imagename> get <path>\n", argv[0]);
+        } else {
+            handle_get_command(fd, bs, argv[3]);
+        }
     } else {
         fprintf(stderr, "Unknown command: %s\n", argv[2]);
     }
