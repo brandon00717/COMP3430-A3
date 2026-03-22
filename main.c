@@ -268,6 +268,26 @@ int resolve_path(int fd, const char *path, const BootSector *bs, DirEntry *resul
     }
     return 0;
 }
+
+// Extract a file via its cluster chain and write to the local filesystem
+int extract_file(int fd, const DirEntry *entry, const BootSector *bs, const char *outPath) {
+    int outFd = open(outPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (outFd < 0) return -1;
+    uint32_t clusBytes = bs->BPB_SecPerClus * bs->BPB_BytsPerSec;
+    uint8_t *buf = malloc(clusBytes);
+    uint32_t curClus = ((uint32_t)entry->DIR_FstClusHI << 16) | entry->DIR_FstClusLO;
+    uint32_t bytesLeft = entry->DIR_FileSize;
+    while (!is_end_of_chain(curClus) && !is_bad_cluster(curClus) && bytesLeft > 0) {
+        read_cluster(fd, curClus, buf, bs);
+        uint32_t toWrite = (bytesLeft < clusBytes) ? bytesLeft : clusBytes;
+        write(outFd, buf, toWrite);
+        bytesLeft -= toWrite;
+        curClus = read_fat_entry(fd, curClus, bs);
+    }
+    free(buf);
+    close(outFd);
+    return 0;
+}
 // Process a single directory entry and trigger recursion if it's a folder
 void process_dir_entry(int fd, const DirEntry *entry, const BootSector *bs, int depth) {
     if (entry->DIR_Name[0] == 0xE5 || entry->DIR_Name[0] == 0x05) return;
