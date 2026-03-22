@@ -193,6 +193,24 @@ void test_fat_operations(int fd, const BootSector *bs) {
     }
     printf("\n");
 }
+// Convert a string to uppercase for case-insensitive path matching
+void to_uppercase(char *str) {
+    for (int i = 0; str[i]; i++) {
+        if (str[i] >= 'a' && str[i] <= 'z') str[i] -= 32;
+    }
+}
+
+// Read an entire cluster (multiple sectors) into a buffer
+void read_cluster(int fd, uint32_t clusterNum, uint8_t *buffer, const BootSector *bs) {
+    uint32_t dataSec = bs->BPB_RsvdSecCnt + (bs->BPB_NumFATs * bs->BPB_FATSz32);
+    uint32_t firstSec = ((clusterNum - 2) * bs->BPB_SecPerClus) + dataSec;
+    for (int i = 0; i < bs->BPB_SecPerClus; i++) {
+        read_sector(fd, firstSec + i, buffer + (i * bs->BPB_BytsPerSec), bs->BPB_BytsPerSec);
+    }
+}
+
+
+
 // Forward declaration for mutual recursion
 void read_directory(int fd, uint32_t startCluster, const BootSector *bs, int depth);
 
