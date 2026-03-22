@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define _FILE_OFFSET_BITS 64
 #define EOC_MARK 0x0FFFFFF8
@@ -192,6 +193,24 @@ void test_fat_operations(int fd, const BootSector *bs) {
     }
     printf("\n");
 }
+// Convert a string to uppercase for case-insensitive path matching
+void to_uppercase(char *str) {
+    for (int i = 0; str[i]; i++) {
+        if (str[i] >= 'a' && str[i] <= 'z') str[i] -= 32;
+    }
+}
+
+// Read an entire cluster (multiple sectors) into a buffer
+void read_cluster(int fd, uint32_t clusterNum, uint8_t *buffer, const BootSector *bs) {
+    uint32_t dataSec = bs->BPB_RsvdSecCnt + (bs->BPB_NumFATs * bs->BPB_FATSz32);
+    uint32_t firstSec = ((clusterNum - 2) * bs->BPB_SecPerClus) + dataSec;
+    for (int i = 0; i < bs->BPB_SecPerClus; i++) {
+        read_sector(fd, firstSec + i, buffer + (i * bs->BPB_BytsPerSec), bs->BPB_BytsPerSec);
+    }
+}
+
+
+
 // Forward declaration for mutual recursion
 void read_directory(int fd, uint32_t startCluster, const BootSector *bs, int depth);
 
@@ -208,6 +227,85 @@ void format_short_name(const uint8_t *dirName, char *outBuffer) {
         }
     }
     outBuffer[outIdx] = '\0';
+}
+
+// Search a directory cluster chain for a specific short name
+int find_in_chain(int fd, uint32_t startClus, const BootSector *bs, const char *target, DirEntry *out) {
+    uint32_t clusBytes = bs->BPB_SecPerClus * bs->BPB_BytsPerSec;
+    uint8_t *buf = malloc(clusBytes);
+    uint32_t curClus = startClus;
+    while (!is_end_of_chain(curClus) && !is_bad_cluster(curClus)) {
+        read_cluster(fd, curClus, buf, bs);
+        DirEntry *entries = (DirEntry *)buf;
+        for (uint32_t i = 0; i < clusBytes / sizeof(DirEntry); i++) {
+            if (entries[i].DIR_Name[0] == 0x00) { free(buf); return 0; }
+            if (entries[i].DIR_Name[0] == 0xE5 || (entries[i].DIR_Attr & ATTR_LONG_NAME_MASK) == ATTR_LONG_NAME) continue;
+            char name[13];
+            format_short_name(entries[i].DIR_Name, name);
+            if (strcmp(name, target) == 0) { *out = entries[i]; free(buf); return 1; }
+        }
+        curClus = read_fat_entry(fd, curClus, bs);
+    }
+    free(buf);
+    return 0;
+}
+
+// Resolve a full path to its DirEntry by traversing directories
+int resolve_path(int fd, const char *path, const BootSector *bs, DirEntry *result) {
+    char pathCopy[256];
+    strncpy(pathCopy, path, 255);
+    pathCopy[255] = '\0';
+    to_uppercase(pathCopy);
+    uint32_t curClus = bs->BPB_RootClus;
+    char *token = strtok(pathCopy, "/");
+    while (token != NULL) {
+        if (!find_in_chain(fd, curClus, bs, token, result)) return -1;
+        token = strtok(NULL, "/");
+        if (token != NULL) {
+            if (!(result->DIR_Attr & ATTR_DIRECTORY)) return -1;
+            curClus = ((uint32_t)result->DIR_FstClusHI << 16) | result->DIR_FstClusLO;
+        }
+    }
+    return 0;
+}
+
+// Extract a file via its cluster chain and write to the local filesystem
+int extract_file(int fd, const DirEntry *entry, const BootSector *bs, const char *outPath) {
+    int outFd = open(outPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (outFd < 0) return -1;
+    uint32_t clusBytes = bs->BPB_SecPerClus * bs->BPB_BytsPerSec;
+    uint8_t *buf = malloc(clusBytes);
+    uint32_t curClus = ((uint32_t)entry->DIR_FstClusHI << 16) | entry->DIR_FstClusLO;
+    uint32_t bytesLeft = entry->DIR_FileSize;
+    while (!is_end_of_chain(curClus) && !is_bad_cluster(curClus) && bytesLeft > 0) {
+        read_cluster(fd, curClus, buf, bs);
+        uint32_t toWrite = (bytesLeft < clusBytes) ? bytesLeft : clusBytes;
+        write(outFd, buf, toWrite);
+        bytesLeft -= toWrite;
+        curClus = read_fat_entry(fd, curClus, bs);
+    }
+    free(buf);
+    close(outFd);
+    return 0;
+}
+
+// Route the get command, create output directory, and extract file
+void handle_get_command(int fd, const BootSector *bs, const char *path) {
+    DirEntry targetEntry;
+    if (resolve_path(fd, path, bs, &targetEntry) != 0) {
+        fprintf(stderr, "File not found: %s\n", path);
+        return;
+    }
+    const char *fileName = strrchr(path, '/');
+    fileName = (fileName) ? fileName + 1 : path;
+    char outPath[256];
+    mkdir("output", 0755);
+    snprintf(outPath, sizeof(outPath), "output/%s", fileName);
+    if (extract_file(fd, &targetEntry, bs, outPath) == 0) {
+        printf("Successfully extracted to %s\n", outPath);
+    } else {
+        fprintf(stderr, "Failed to write output file.\n");
+    }
 }
 
 // Process a single directory entry and trigger recursion if it's a folder
@@ -280,6 +378,12 @@ int main(int argc, char *argv[]) {
         print_drive_info(bs, fsi);
     } else if (strcmp(argv[2], "list") == 0) {
         read_directory(fd, bs->BPB_RootClus, bs, 0);
+    } else if (strcmp(argv[2], "get") == 0) {
+        if (argc < 4) {
+            fprintf(stderr, "Usage: %s <imagename> get <path>\n", argv[0]);
+        } else {
+            handle_get_command(fd, bs, argv[3]);
+        }
     } else {
         fprintf(stderr, "Unknown command: %s\n", argv[2]);
     }
