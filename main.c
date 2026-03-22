@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <string.h>
 
+#define _FILE_OFFSET_BITS 64
 #define EOC_MARK 0x0FFFFFF8
 #define BAD_CLUSTER 0x0FFFFFF7
 #define FAT_ENTRY_MASK 0x0FFFFFFF
