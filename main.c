@@ -175,7 +175,11 @@ int main(int argc, char *argv[]) {
     read_sector(fd, bs->BPB_FSInfo, fsiBuf, bs->BPB_BytsPerSec);
     FSInfo *fsi = (FSInfo*)fsiBuf;
 
-    if (strcmp(argv[2], "info") == 0) print_drive_info(bs, fsi);
+    if (strcmp(argv[2], "info") == 0) {
+        print_drive_info(bs, fsi);
+        printf("\n--- Phase 2 Test ---\n");
+        test_fat_operations(fd, bs);
+    }
 
     close_disk_image(fd);
     return EXIT_SUCCESS;
