@@ -229,6 +229,27 @@ void format_short_name(const uint8_t *dirName, char *outBuffer) {
     outBuffer[outIdx] = '\0';
 }
 
+// Search a directory cluster chain for a specific short name
+int find_in_chain(int fd, uint32_t startClus, const BootSector *bs, const char *target, DirEntry *out) {
+    uint32_t clusBytes = bs->BPB_SecPerClus * bs->BPB_BytsPerSec;
+    uint8_t *buf = malloc(clusBytes);
+    uint32_t curClus = startClus;
+    while (!is_end_of_chain(curClus) && !is_bad_cluster(curClus)) {
+        read_cluster(fd, curClus, buf, bs);
+        DirEntry *entries = (DirEntry *)buf;
+        for (uint32_t i = 0; i < clusBytes / sizeof(DirEntry); i++) {
+            if (entries[i].DIR_Name[0] == 0x00) { free(buf); return 0; }
+            if (entries[i].DIR_Name[0] == 0xE5 || (entries[i].DIR_Attr & ATTR_LONG_NAME_MASK) == ATTR_LONG_NAME) continue;
+            char name[13];
+            format_short_name(entries[i].DIR_Name, name);
+            if (strcmp(name, target) == 0) { *out = entries[i]; free(buf); return 1; }
+        }
+        curClus = read_fat_entry(fd, curClus, bs);
+    }
+    free(buf);
+    return 0;
+}
+
 // Process a single directory entry and trigger recursion if it's a folder
 void process_dir_entry(int fd, const DirEntry *entry, const BootSector *bs, int depth) {
     if (entry->DIR_Name[0] == 0xE5 || entry->DIR_Name[0] == 0x05) return;
