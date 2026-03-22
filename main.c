@@ -18,6 +18,10 @@
 #include <unistd.h>
 #include <string.h>
 
+#define EOC_MARK 0x0FFFFFF8
+#define BAD_CLUSTER 0x0FFFFFF7
+#define FAT_ENTRY_MASK 0x0FFFFFFF
+
 #pragma pack(push, 1)
 typedef struct {
     uint8_t  BS_jmpBoot[3];
