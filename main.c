@@ -1,0 +1,136 @@
+#define _FILE_OFFSET_BITS 64
+//-----------------------------------------
+// NAME: Brandon Narine
+// STUDENT NUMBER: 7894367
+// COURSE: COMP 3430, SECTION: A01
+// INSTRUCTOR: Saulo dos Santos
+// ASSIGNMENT: assignment 3, QUESTION: question 1
+//
+// REMARKS: Reads a FAT32-formatted disk image and supports commands
+//          like printing drive info, listing directories, and extracting files.
+//
+//-----------------------------------------
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <string.h>
+
+#pragma pack(push, 1)
+typedef struct {
+    uint8_t  BS_jmpBoot[3];
+    uint8_t  BS_OEMName[8];
+    uint16_t BPB_BytsPerSec;
+    uint8_t  BPB_SecPerClus;
+    uint16_t BPB_RsvdSecCnt;
+    uint8_t  BPB_NumFATs;
+    uint16_t BPB_RootEntCnt;
+    uint16_t BPB_TotSec16;
+    uint8_t  BPB_Media;
+    uint16_t BPB_FATSz16;
+    uint16_t BPB_SecPerTrk;
+    uint16_t BPB_NumHeads;
+    uint32_t BPB_HiddSec;
+    uint32_t BPB_TotSec32;
+    uint32_t BPB_FATSz32;
+    uint16_t BPB_ExtFlags;
+    uint16_t BPB_FSVer;
+    uint32_t BPB_RootClus;
+    uint16_t BPB_FSInfo;
+    uint16_t BPB_BkBootSec;
+    uint8_t  BPB_Reserved[12];
+    uint8_t  BS_DrvNum;
+    uint8_t  BS_Reserved1;
+    uint8_t  BS_BootSig;
+    uint32_t BS_VolID;
+    uint8_t  BS_VolLab[11];
+    uint8_t  BS_FilSysType[8];
+} BootSector;
+#pragma pack(pop)
+
+#pragma pack(push, 1)
+typedef struct {
+    uint32_t FSI_LeadSig;
+    uint8_t  FSI_Reserved1[480];
+    uint32_t FSI_StrucSig;
+    uint32_t FSI_Free_Count;
+    uint32_t FSI_Nxt_Free;
+    uint8_t  FSI_Reserved2[12];
+    uint32_t FSI_TrailSig;
+} FSInfo;
+#pragma pack(pop)
+
+// Open a disk image file, returning the file descriptor
+int open_disk_image(const char *filename) {
+    int fd = open(filename, O_RDONLY);
+    if (fd < 0) {
+        perror("Error opening disk image");
+        exit(EXIT_FAILURE);
+    }
+    return fd;
+}
+
+// Close the disk image file descriptor
+void close_disk_image(int fd) {
+    close(fd);
+}
+
+// Read exactly one sector at the given sector number into buffer
+void read_sector(int fd, uint32_t sectorNum, uint8_t *buffer, uint16_t bytesPerSec) {
+    off_t offset = (off_t)sectorNum * (off_t)bytesPerSec;
+    if (lseek(fd, offset, SEEK_SET) == (off_t)-1) {
+        perror("Error seeking to sector");
+        exit(EXIT_FAILURE);
+    }
+    if (read(fd, buffer, bytesPerSec) != bytesPerSec) {
+        perror("Error reading sector");
+        exit(EXIT_FAILURE);
+    }
+}
+
+// Format and print the drive information for the info command
+void print_drive_info(const BootSector *bs, const FSInfo *fsi) {
+    char oemName[9] = {0};
+    char volLabel[12] = {0};
+    strncpy(oemName, (char*)bs->BS_OEMName, 8);
+    strncpy(volLabel, (char*)bs->BS_VolLab, 11);
+
+    uint32_t clusterSizeKB = (bs->BPB_SecPerClus * bs->BPB_BytsPerSec) / 1024;
+    uint32_t firstDataSector = bs->BPB_RsvdSecCnt + (bs->BPB_NumFATs * bs->BPB_FATSz32);
+    uint32_t totalDataClusters = (bs->BPB_TotSec32 - firstDataSector) / bs->BPB_SecPerClus;
+
+    printf("OEM Name: %s\n", oemName);
+    printf("Volume Label: %s\n", volLabel);
+    printf("Cluster Size: %u sectors (%u kB)\n", bs->BPB_SecPerClus, clusterSizeKB);
+    printf("Usable Storage: %u kB\n", totalDataClusters * clusterSizeKB);
+    printf("Free Space: %u kB\n", fsi->FSI_Free_Count * clusterSizeKB);
+}
+
+// Main entry point to parse arguments and route commands
+int main(int argc, char *argv[]) {
+    if (argc < 3) {
+        fprintf(stderr, "Usage: %s <imagename> <command> [path]\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+
+    int fd = open_disk_image(argv[1]);
+    uint8_t bootBuf[512];
+    read_sector(fd, 0, bootBuf, 512);
+
+    if (bootBuf[510] != 0x55 || bootBuf[511] != 0xAA) {
+        fprintf(stderr, "Invalid boot sector signature\n");
+        return EXIT_FAILURE;
+    }
+
+    BootSector *bs = (BootSector*)bootBuf;
+    uint8_t fsiBuf[512];
+    read_sector(fd, bs->BPB_FSInfo, fsiBuf, bs->BPB_BytsPerSec);
+    FSInfo *fsi = (FSInfo*)fsiBuf;
+
+    if (strcmp(argv[2], "info") == 0) print_drive_info(bs, fsi);
+
+    close_disk_image(fd);
+    return EXIT_SUCCESS;
+}
