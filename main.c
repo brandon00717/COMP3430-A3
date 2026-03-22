@@ -18,6 +18,11 @@
 #include <unistd.h>
 #include <string.h>
 
+#define _FILE_OFFSET_BITS 64
+#define EOC_MARK 0x0FFFFFF8
+#define BAD_CLUSTER 0x0FFFFFF7
+#define FAT_ENTRY_MASK 0x0FFFFFFF
+
 #pragma pack(push, 1)
 typedef struct {
     uint8_t  BS_jmpBoot[3];
@@ -108,6 +113,48 @@ void print_drive_info(const BootSector *bs, const FSInfo *fsi) {
     printf("Free Space: %u kB\n", fsi->FSI_Free_Count * clusterSizeKB);
 }
 
+// Read the FAT entry for a given cluster number
+uint32_t read_fat_entry(int fd, uint32_t clusterNum, const BootSector *bs) {
+    uint32_t fatOffset = clusterNum * 4;
+    uint32_t fatSecNum = bs->BPB_RsvdSecCnt + (fatOffset / bs->BPB_BytsPerSec);
+    uint32_t fatEntOffset = fatOffset % bs->BPB_BytsPerSec;
+
+    uint8_t sectorBuf[bs->BPB_BytsPerSec];
+    read_sector(fd, fatSecNum, sectorBuf, bs->BPB_BytsPerSec);
+
+    uint32_t fatEntry;
+    memcpy(&fatEntry, &sectorBuf[fatEntOffset], sizeof(uint32_t));
+
+    return fatEntry & FAT_ENTRY_MASK;
+}
+
+// Check if a FAT entry value indicates end-of-chain
+int is_end_of_chain(uint32_t fatEntry) {
+    return fatEntry >= EOC_MARK;
+}
+
+// Check if a FAT entry value indicates a bad cluster
+int is_bad_cluster(uint32_t fatEntry) {
+    return fatEntry == BAD_CLUSTER;
+}
+
+// Test FAT operations by printing FAT[0], FAT[1], and following a chain
+void test_fat_operations(int fd, const BootSector *bs) {
+    uint32_t fat0 = read_fat_entry(fd, 0, bs);
+    uint32_t fat1 = read_fat_entry(fd, 1, bs);
+    printf("FAT[0]: 0x%08X\n", fat0);
+    printf("FAT[1]: 0x%08X\n", fat1);
+
+    uint32_t currentClus = bs->BPB_RootClus;
+    printf("Following root chain: ");
+    for (int i = 0; i < 5; i++) {
+        printf("%u ", currentClus);
+        currentClus = read_fat_entry(fd, currentClus, bs);
+        if (is_end_of_chain(currentClus) || is_bad_cluster(currentClus)) break;
+    }
+    printf("\n");
+}
+
 // Main entry point to parse arguments and route commands
 int main(int argc, char *argv[]) {
     if (argc < 3) {
@@ -129,7 +176,11 @@ int main(int argc, char *argv[]) {
     read_sector(fd, bs->BPB_FSInfo, fsiBuf, bs->BPB_BytsPerSec);
     FSInfo *fsi = (FSInfo*)fsiBuf;
 
-    if (strcmp(argv[2], "info") == 0) print_drive_info(bs, fsi);
+    if (strcmp(argv[2], "info") == 0) {
+        print_drive_info(bs, fsi);
+        printf("\n--- Phase 2 Test ---\n");
+        test_fat_operations(fd, bs);
+    }
 
     close_disk_image(fd);
     return EXIT_SUCCESS;
