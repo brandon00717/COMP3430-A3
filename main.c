@@ -250,6 +250,24 @@ int find_in_chain(int fd, uint32_t startClus, const BootSector *bs, const char *
     return 0;
 }
 
+// Resolve a full path to its DirEntry by traversing directories
+int resolve_path(int fd, const char *path, const BootSector *bs, DirEntry *result) {
+    char pathCopy[256];
+    strncpy(pathCopy, path, 255);
+    pathCopy[255] = '\0';
+    to_uppercase(pathCopy);
+    uint32_t curClus = bs->BPB_RootClus;
+    char *token = strtok(pathCopy, "/");
+    while (token != NULL) {
+        if (!find_in_chain(fd, curClus, bs, token, result)) return -1;
+        token = strtok(NULL, "/");
+        if (token != NULL) {
+            if (!(result->DIR_Attr & ATTR_DIRECTORY)) return -1;
+            curClus = ((uint32_t)result->DIR_FstClusHI << 16) | result->DIR_FstClusLO;
+        }
+    }
+    return 0;
+}
 // Process a single directory entry and trigger recursion if it's a folder
 void process_dir_entry(int fd, const DirEntry *entry, const BootSector *bs, int depth) {
     if (entry->DIR_Name[0] == 0xE5 || entry->DIR_Name[0] == 0x05) return;
