@@ -186,8 +186,10 @@ int main(int argc, char *argv[]) {
 
     if (strcmp(argv[2], "info") == 0) {
         print_drive_info(bs, fsi);
-        printf("\n--- Phase 2 Test ---\n");
-        test_fat_operations(fd, bs);
+    } else if (strcmp(argv[2], "list") == 0) {
+        read_directory(fd, bs->BPB_RootClus, bs, 0);
+    } else {
+        fprintf(stderr, "Unknown command: %s\n", argv[2]);
     }
 
     close_disk_image(fd);
