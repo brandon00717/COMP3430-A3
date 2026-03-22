@@ -75,6 +75,36 @@ typedef struct {
 } FSInfo;
 #pragma pack(pop)
 
+#pragma pack(push, 1)
+typedef struct {
+    uint8_t  DIR_Name[11];
+    uint8_t  DIR_Attr;
+    uint8_t  DIR_NTRes;
+    uint8_t  DIR_CrtTimeTenth;
+    uint16_t DIR_CrtTime;
+    uint16_t DIR_CrtDate;
+    uint16_t DIR_LstAccDate;
+    uint16_t DIR_FstClusHI;
+    uint16_t DIR_WrtTime;
+    uint16_t DIR_WrtDate;
+    uint16_t DIR_FstClusLO;
+    uint32_t DIR_FileSize;
+} DirEntry;
+#pragma pack(pop)
+
+#pragma pack(push, 1)
+typedef struct {
+    uint8_t  LDIR_Ord;
+    uint8_t  LDIR_Name1[10];
+    uint8_t  LDIR_Attr;
+    uint8_t  LDIR_Type;
+    uint8_t  LDIR_Chksum;
+    uint8_t  LDIR_Name2[12];
+    uint16_t LDIR_FstClusLO;
+    uint8_t  LDIR_Name3[4];
+} LongDirEntry;
+#pragma pack(pop)
+
 // Open a disk image file, returning the file descriptor
 int open_disk_image(const char *filename) {
     int fd = open(filename, O_RDONLY);
