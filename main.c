@@ -288,6 +288,26 @@ int extract_file(int fd, const DirEntry *entry, const BootSector *bs, const char
     close(outFd);
     return 0;
 }
+
+// Route the get command, create output directory, and extract file
+void handle_get_command(int fd, const BootSector *bs, const char *path) {
+    DirEntry targetEntry;
+    if (resolve_path(fd, path, bs, &targetEntry) != 0) {
+        fprintf(stderr, "File not found: %s\n", path);
+        return;
+    }
+    const char *fileName = strrchr(path, '/');
+    fileName = (fileName) ? fileName + 1 : path;
+    char outPath[256];
+    mkdir("output", 0755);
+    snprintf(outPath, sizeof(outPath), "output/%s", fileName);
+    if (extract_file(fd, &targetEntry, bs, outPath) == 0) {
+        printf("Successfully extracted to %s\n", outPath);
+    } else {
+        fprintf(stderr, "Failed to write output file.\n");
+    }
+}
+
 // Process a single directory entry and trigger recursion if it's a folder
 void process_dir_entry(int fd, const DirEntry *entry, const BootSector *bs, int depth) {
     if (entry->DIR_Name[0] == 0xE5 || entry->DIR_Name[0] == 0x05) return;
