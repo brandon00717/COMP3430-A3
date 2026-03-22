@@ -162,6 +162,68 @@ void test_fat_operations(int fd, const BootSector *bs) {
     }
     printf("\n");
 }
+// Forward declaration for mutual recursion
+void read_directory(int fd, uint32_t startCluster, const BootSector *bs, int depth);
+
+// Format an 8.3 short filename into a null-terminated string
+void format_short_name(const uint8_t *dirName, char *outBuffer) {
+    int outIdx = 0;
+    for (int i = 0; i < 8 && dirName[i] != ' '; i++) {
+        outBuffer[outIdx++] = dirName[i];
+    }
+    if (dirName[8] != ' ') {
+        outBuffer[outIdx++] = '.';
+        for (int i = 8; i < 11 && dirName[i] != ' '; i++) {
+            outBuffer[outIdx++] = dirName[i];
+        }
+    }
+    outBuffer[outIdx] = '\0';
+}
+
+// Process a single directory entry and trigger recursion if it's a folder
+void process_dir_entry(int fd, const DirEntry *entry, const BootSector *bs, int depth) {
+    if (entry->DIR_Name[0] == 0xE5 || entry->DIR_Name[0] == 0x05) return;
+    if ((entry->DIR_Attr & ATTR_LONG_NAME_MASK) == ATTR_LONG_NAME) return;
+    if ((entry->DIR_Attr & ATTR_VOLUME_ID) && !(entry->DIR_Attr & ATTR_DIRECTORY)) return;
+
+    char name[13];
+    format_short_name(entry->DIR_Name, name);
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return;
+
+    for (int i = 0; i < depth; i++) {
+    printf("-");
+    }
+    if (entry->DIR_Attr & ATTR_DIRECTORY) {
+        printf("Directory: %s\n", name);
+        uint32_t fstClus = ((uint32_t)entry->DIR_FstClusHI << 16) | entry->DIR_FstClusLO;
+        read_directory(fd, fstClus, bs, depth + 1);
+    } else {
+        printf("File: %s\n", name);
+    }
+}
+
+// Read all entries in a directory cluster chain recursively
+void read_directory(int fd, uint32_t startCluster, const BootSector *bs, int depth) {
+    uint32_t curClus = startCluster;
+    uint32_t dataSec = bs->BPB_RsvdSecCnt + (bs->BPB_NumFATs * bs->BPB_FATSz32);
+    uint32_t clusBytes = bs->BPB_SecPerClus * bs->BPB_BytsPerSec;
+    uint8_t *buf = malloc(clusBytes);
+
+    while (!is_end_of_chain(curClus) && !is_bad_cluster(curClus)) {
+        uint32_t firstSec = ((curClus - 2) * bs->BPB_SecPerClus) + dataSec;
+        for (int i = 0; i < bs->BPB_SecPerClus; i++) {
+            read_sector(fd, firstSec + i, buf + (i * bs->BPB_BytsPerSec), bs->BPB_BytsPerSec);
+        }
+
+        DirEntry *entries = (DirEntry *)buf;
+        for (uint32_t i = 0; i < clusBytes / sizeof(DirEntry); i++) {
+            if (entries[i].DIR_Name[0] == 0x00) { free(buf); return; }
+            process_dir_entry(fd, &entries[i], bs, depth);
+        }
+        curClus = read_fat_entry(fd, curClus, bs);
+    }
+    free(buf);
+}
 
 // Main entry point to parse arguments and route commands
 int main(int argc, char *argv[]) {
