@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define _FILE_OFFSET_BITS 64
 #define EOC_MARK 0x0FFFFFF8
