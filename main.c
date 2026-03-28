@@ -298,7 +298,7 @@ void handle_get_command(int fd, const BootSector *bs, const char *path) {
     const char *fileName = strrchr(path, '/');
     fileName = (fileName) ? fileName + 1 : path;
     char outPath[256];
-    mkdir("output", 0755);
+    (void)mkdir("output", 0755);
     snprintf(outPath, sizeof(outPath), "output/%s", fileName);
     if (extract_file(fd, &targetEntry, bs, outPath) == 0) {
         printf("Successfully extracted to %s\n", outPath);
