@@ -1,4 +1,3 @@
-#define _FILE_OFFSET_BITS 64
 //-----------------------------------------
 // NAME: Brandon Narine
 // STUDENT NUMBER: 7894367
