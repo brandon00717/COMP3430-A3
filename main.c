@@ -308,6 +308,20 @@ void handle_get_command(int fd, const BootSector *bs, const char *path) {
     }
 }
 
+// Extract ASCII characters from a LongDirEntry into the correct position in a buffer
+void extract_lfn_chars(const LongDirEntry *lfn, char *fullName) {
+    int offset = ((lfn->LDIR_Ord & 0x3F) - 1) * 13;
+    uint8_t chars[13] = {
+        lfn->LDIR_Name1[0], lfn->LDIR_Name1[2], lfn->LDIR_Name1[4], lfn->LDIR_Name1[6], lfn->LDIR_Name1[8],
+        lfn->LDIR_Name2[0], lfn->LDIR_Name2[2], lfn->LDIR_Name2[4], lfn->LDIR_Name2[6], lfn->LDIR_Name2[8], lfn->LDIR_Name2[10],
+        lfn->LDIR_Name3[0], lfn->LDIR_Name3[2]
+    };
+    for (int i = 0; i < 13; i++) {
+        if (chars[i] == 0xFF || chars[i] == 0x00) break;
+        fullName[offset + i] = (char)chars[i];
+    }
+}
+
 // Process a single directory entry and trigger recursion if it's a folder
 void process_dir_entry(int fd, const DirEntry *entry, const BootSector *bs, int depth) {
     if (entry->DIR_Name[0] == 0xE5 || entry->DIR_Name[0] == 0x05) return;
