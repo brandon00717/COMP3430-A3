@@ -142,7 +142,6 @@ void print_drive_info(const BootSector *bs, const FSInfo *fsi) {
 
     // Calculate bytes per cluster
     uint32_t clusterBytes = bs->BPB_SecPerClus * bs->BPB_BytsPerSec;
-    uint32_t clusterSizeKB = clusterBytes / 1024;
 
     uint32_t firstDataSector = bs->BPB_RsvdSecCnt + (bs->BPB_NumFATs * bs->BPB_FATSz32);
     uint32_t totalDataClusters = (bs->BPB_TotSec32 - firstDataSector) / bs->BPB_SecPerClus;
@@ -150,12 +149,17 @@ void print_drive_info(const BootSector *bs, const FSInfo *fsi) {
     // We cast to uint64_t to prevent overflow during the multiplication.
     uint32_t usableKB = ((uint64_t)totalDataClusters * clusterBytes) / 1024;
     uint32_t freeKB = ((uint64_t)fsi->FSI_Free_Count * clusterBytes) / 1024;
+    uint32_t totalSpaceKB = ((uint64_t)bs->BPB_TotSec32 * bs->BPB_BytsPerSec) / 1024;
 
-    printf("OEM Name: %s\n", oemName);
-    printf("Volume Label: %s\n", volLabel);
-    printf("Cluster Size: %u sectors (%u kB)\n", bs->BPB_SecPerClus, clusterSizeKB);
-    printf("Usable Storage: %u kB\n", usableKB);
-    printf("Free Space: %u kB\n", freeKB);
+    printf("\n--------------------------------------------\n");
+    printf("%-25s %s\n", "OEM Name:", oemName);
+    printf("%-25s %s\n", "Drive Name:", volLabel);
+    printf("%-25s %u KB\n", "Free Space:", freeKB);
+    printf("%-25s %u KB\n", "Total space:", totalSpaceKB);
+    printf("%-25s %u KB\n", "Usable Space:", usableKB);
+    printf("%-25s %u\n", "Cluster Size (sectors):", bs->BPB_SecPerClus);
+    printf("%-25s %u bytes\n", "Cluster Size (bytes):", clusterBytes);
+    printf("--------------------------------------------\n\n");
 }
 
 // Read the FAT entry for a given cluster number
@@ -330,16 +334,22 @@ void process_dir_entry(int fd, const DirEntry *entry, const BootSector *bs, int 
     if (strcmp(sfn, ".") == 0 || strcmp(sfn, "..") == 0) {
         return;
     }
-    const char *displayName = (lfn[0] != '\0') ? lfn : sfn;
     for (int i = 0; i < depth; i++) {
         printf("-");
     }
     if (entry->DIR_Attr & ATTR_DIRECTORY) {
-        printf("Directory: %s\n", displayName);
+        if (lfn[0] != '\0') printf("Directory: %s\t (Long Directory Name: %s)\n", sfn, lfn);
+        else printf("Directory: %s\n", sfn);
         uint32_t fstClus = ((uint32_t)entry->DIR_FstClusHI << 16) | entry->DIR_FstClusLO;
         read_directory(fd, fstClus, bs, depth + 1);
     } else {
-        printf("File: %s\n", displayName);
+        if (lfn[0] != '\0') {
+            printf("File: %s\t (Long File Name: %s)\n", sfn, lfn);
+        }
+        else {
+            printf("File: %s\n", sfn);
+        }
+
     }
 }
 
@@ -398,7 +408,9 @@ int main(int argc, char *argv[]) {
     if (strcmp(argv[2], "info") == 0) {
         print_drive_info(bs, fsi);
     } else if (strcmp(argv[2], "list") == 0) {
+        printf("\n-------------------------------------------- DIRECTORY LISTING --------------------------------------------\n");
         read_directory(fd, bs->BPB_RootClus, bs, 0);
+        printf("-------------------------------------------------------------------------------------------------------------\n\n");
     } else if (strcmp(argv[2], "get") == 0) {
         if (argc < 4) {
             fprintf(stderr, "Usage: %s <imagename> get <path>\n", argv[0]);
