@@ -140,15 +140,22 @@ void print_drive_info(const BootSector *bs, const FSInfo *fsi) {
     strncpy(oemName, (char*)bs->BS_OEMName, 8);
     strncpy(volLabel, (char*)bs->BS_VolLab, 11);
 
-    uint32_t clusterSizeKB = (bs->BPB_SecPerClus * bs->BPB_BytsPerSec) / 1024;
+    // Calculate bytes per cluster
+    uint32_t clusterBytes = bs->BPB_SecPerClus * bs->BPB_BytsPerSec;
+    uint32_t clusterSizeKB = clusterBytes / 1024;
+
     uint32_t firstDataSector = bs->BPB_RsvdSecCnt + (bs->BPB_NumFATs * bs->BPB_FATSz32);
     uint32_t totalDataClusters = (bs->BPB_TotSec32 - firstDataSector) / bs->BPB_SecPerClus;
+
+    // We cast to uint64_t to prevent overflow during the multiplication.
+    uint32_t usableKB = ((uint64_t)totalDataClusters * clusterBytes) / 1024;
+    uint32_t freeKB = ((uint64_t)fsi->FSI_Free_Count * clusterBytes) / 1024;
 
     printf("OEM Name: %s\n", oemName);
     printf("Volume Label: %s\n", volLabel);
     printf("Cluster Size: %u sectors (%u kB)\n", bs->BPB_SecPerClus, clusterSizeKB);
-    printf("Usable Storage: %u kB\n", totalDataClusters * clusterSizeKB);
-    printf("Free Space: %u kB\n", fsi->FSI_Free_Count * clusterSizeKB);
+    printf("Usable Storage: %u kB\n", usableKB);
+    printf("Free Space: %u kB\n", freeKB);
 }
 
 // Read the FAT entry for a given cluster number
