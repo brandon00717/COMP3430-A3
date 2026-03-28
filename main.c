@@ -322,6 +322,9 @@ void process_dir_entry(int fd, const DirEntry *entry, const BootSector *bs, int 
     if ((entry->DIR_Attr & ATTR_VOLUME_ID) && !(entry->DIR_Attr & ATTR_DIRECTORY)) {
         return;
     }
+    if (entry->DIR_Attr & ATTR_HIDDEN) {
+        return;
+    }
     char sfn[13];
     format_short_name(entry->DIR_Name, sfn);
     if (strcmp(sfn, ".") == 0 || strcmp(sfn, "..") == 0) {
