@@ -1,4 +1,3 @@
-#define _FILE_OFFSET_BITS 64
 //-----------------------------------------
 // NAME: Brandon Narine
 // STUDENT NUMBER: 7894367
@@ -141,15 +140,26 @@ void print_drive_info(const BootSector *bs, const FSInfo *fsi) {
     strncpy(oemName, (char*)bs->BS_OEMName, 8);
     strncpy(volLabel, (char*)bs->BS_VolLab, 11);
 
-    uint32_t clusterSizeKB = (bs->BPB_SecPerClus * bs->BPB_BytsPerSec) / 1024;
+    // Calculate bytes per cluster
+    uint32_t clusterBytes = bs->BPB_SecPerClus * bs->BPB_BytsPerSec;
+
     uint32_t firstDataSector = bs->BPB_RsvdSecCnt + (bs->BPB_NumFATs * bs->BPB_FATSz32);
     uint32_t totalDataClusters = (bs->BPB_TotSec32 - firstDataSector) / bs->BPB_SecPerClus;
 
-    printf("OEM Name: %s\n", oemName);
-    printf("Volume Label: %s\n", volLabel);
-    printf("Cluster Size: %u sectors (%u kB)\n", bs->BPB_SecPerClus, clusterSizeKB);
-    printf("Usable Storage: %u kB\n", totalDataClusters * clusterSizeKB);
-    printf("Free Space: %u kB\n", fsi->FSI_Free_Count * clusterSizeKB);
+    // We cast to uint64_t to prevent overflow during the multiplication.
+    uint32_t usableKB = ((uint64_t)totalDataClusters * clusterBytes) / 1024;
+    uint32_t freeKB = ((uint64_t)fsi->FSI_Free_Count * clusterBytes) / 1024;
+    uint32_t totalSpaceKB = ((uint64_t)bs->BPB_TotSec32 * bs->BPB_BytsPerSec) / 1024;
+
+    printf("\n--------------------------------------------\n");
+    printf("%-25s %s\n", "OEM Name:", oemName);
+    printf("%-25s %s\n", "Drive Name:", volLabel);
+    printf("%-25s %u KB\n", "Free Space:", freeKB);
+    printf("%-25s %u KB\n", "Total space:", totalSpaceKB);
+    printf("%-25s %u KB\n", "Usable Space:", usableKB);
+    printf("%-25s %u\n", "Cluster Size (sectors):", bs->BPB_SecPerClus);
+    printf("%-25s %u bytes\n", "Cluster Size (bytes):", clusterBytes);
+    printf("--------------------------------------------\n\n");
 }
 
 // Read the FAT entry for a given cluster number
@@ -177,22 +187,6 @@ int is_bad_cluster(uint32_t fatEntry) {
     return fatEntry == BAD_CLUSTER;
 }
 
-// Test FAT operations by printing FAT[0], FAT[1], and following a chain
-void test_fat_operations(int fd, const BootSector *bs) {
-    uint32_t fat0 = read_fat_entry(fd, 0, bs);
-    uint32_t fat1 = read_fat_entry(fd, 1, bs);
-    printf("FAT[0]: 0x%08X\n", fat0);
-    printf("FAT[1]: 0x%08X\n", fat1);
-
-    uint32_t currentClus = bs->BPB_RootClus;
-    printf("Following root chain: ");
-    for (int i = 0; i < 5; i++) {
-        printf("%u ", currentClus);
-        currentClus = read_fat_entry(fd, currentClus, bs);
-        if (is_end_of_chain(currentClus) || is_bad_cluster(currentClus)) break;
-    }
-    printf("\n");
-}
 // Convert a string to uppercase for case-insensitive path matching
 void to_uppercase(char *str) {
     for (int i = 0; str[i]; i++) {
@@ -299,7 +293,7 @@ void handle_get_command(int fd, const BootSector *bs, const char *path) {
     const char *fileName = strrchr(path, '/');
     fileName = (fileName) ? fileName + 1 : path;
     char outPath[256];
-    mkdir("output", 0755);
+    (void)mkdir("output", 0755);
     snprintf(outPath, sizeof(outPath), "output/%s", fileName);
     if (extract_file(fd, &targetEntry, bs, outPath) == 0) {
         printf("Successfully extracted to %s\n", outPath);
@@ -308,50 +302,87 @@ void handle_get_command(int fd, const BootSector *bs, const char *path) {
     }
 }
 
-// Process a single directory entry and trigger recursion if it's a folder
-void process_dir_entry(int fd, const DirEntry *entry, const BootSector *bs, int depth) {
-    if (entry->DIR_Name[0] == 0xE5 || entry->DIR_Name[0] == 0x05) return;
-    if ((entry->DIR_Attr & ATTR_LONG_NAME_MASK) == ATTR_LONG_NAME) return;
-    if ((entry->DIR_Attr & ATTR_VOLUME_ID) && !(entry->DIR_Attr & ATTR_DIRECTORY)) return;
+// Extract ASCII characters from a LongDirEntry into the correct position in a buffer
+void extract_lfn_chars(const LongDirEntry *lfn, char *fullName) {
+    int offset = ((lfn->LDIR_Ord & 0x3F) - 1) * 13;
+    uint8_t chars[13] = {
+        lfn->LDIR_Name1[0], lfn->LDIR_Name1[2], lfn->LDIR_Name1[4], lfn->LDIR_Name1[6], lfn->LDIR_Name1[8],
+        lfn->LDIR_Name2[0], lfn->LDIR_Name2[2], lfn->LDIR_Name2[4], lfn->LDIR_Name2[6], lfn->LDIR_Name2[8], lfn->LDIR_Name2[10],
+        lfn->LDIR_Name3[0], lfn->LDIR_Name3[2]
+    };
+    for (int i = 0; i < 13; i++) {
+        if (chars[i] == 0xFF || chars[i] == 0x00) {
+            break;
+        }
+        fullName[offset + i] = (char)chars[i];
+    }
+}
 
-    char name[13];
-    format_short_name(entry->DIR_Name, name);
-    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return;
-
+// Process a single directory entry, printing its long name (if valid) or short name
+void process_dir_entry(int fd, const DirEntry *entry, const BootSector *bs, int depth, const char *lfn) {
+    if (entry->DIR_Name[0] == 0xE5 || entry->DIR_Name[0] == 0x05) {
+        return;
+    }
+    if ((entry->DIR_Attr & ATTR_VOLUME_ID) && !(entry->DIR_Attr & ATTR_DIRECTORY)) {
+        return;
+    }
+    if (entry->DIR_Attr & ATTR_HIDDEN) {
+        return;
+    }
+    char sfn[13];
+    format_short_name(entry->DIR_Name, sfn);
+    if (strcmp(sfn, ".") == 0 || strcmp(sfn, "..") == 0) {
+        return;
+    }
     for (int i = 0; i < depth; i++) {
-    printf("-");
+        printf("-");
     }
     if (entry->DIR_Attr & ATTR_DIRECTORY) {
-        printf("Directory: %s\n", name);
+        if (lfn[0] != '\0') printf("Directory: %s\t (Long Directory Name: %s)\n", sfn, lfn);
+        else printf("Directory: %s\n", sfn);
         uint32_t fstClus = ((uint32_t)entry->DIR_FstClusHI << 16) | entry->DIR_FstClusLO;
         read_directory(fd, fstClus, bs, depth + 1);
     } else {
-        printf("File: %s\n", name);
+        if (lfn[0] != '\0') {
+            printf("File: %s\t (Long File Name: %s)\n", sfn, lfn);
+        }
+        else {
+            printf("File: %s\n", sfn);
+        }
+
     }
 }
 
-// Read all entries in a directory cluster chain recursively
-void read_directory(int fd, uint32_t startCluster, const BootSector *bs, int depth) {
-    uint32_t curClus = startCluster;
-    uint32_t dataSec = bs->BPB_RsvdSecCnt + (bs->BPB_NumFATs * bs->BPB_FATSz32);
-    uint32_t clusBytes = bs->BPB_SecPerClus * bs->BPB_BytsPerSec;
-    uint8_t *buf = malloc(clusBytes);
+    // Read all entries in a directory cluster chain recursively
+    void read_directory(int fd, uint32_t startCluster, const BootSector *bs, int depth) {
+        uint32_t curClus = startCluster;
+        uint32_t dataSec = bs->BPB_RsvdSecCnt + (bs->BPB_NumFATs * bs->BPB_FATSz32);
+        uint32_t clusBytes = bs->BPB_SecPerClus * bs->BPB_BytsPerSec;
+        uint8_t *buf = malloc(clusBytes);
+        char lfnBuf[256] = {0};
 
-    while (!is_end_of_chain(curClus) && !is_bad_cluster(curClus)) {
-        uint32_t firstSec = ((curClus - 2) * bs->BPB_SecPerClus) + dataSec;
-        for (int i = 0; i < bs->BPB_SecPerClus; i++) {
-            read_sector(fd, firstSec + i, buf + (i * bs->BPB_BytsPerSec), bs->BPB_BytsPerSec);
+        while (!is_end_of_chain(curClus) && !is_bad_cluster(curClus)) {
+            uint32_t firstSec = ((curClus - 2) * bs->BPB_SecPerClus) + dataSec;
+            for (int i = 0; i < bs->BPB_SecPerClus; i++) {
+                read_sector(fd, firstSec + i, buf + (i * bs->BPB_BytsPerSec), bs->BPB_BytsPerSec);
+            }
+            DirEntry *entries = (DirEntry *)buf;
+            for (uint32_t i = 0; i < clusBytes / sizeof(DirEntry); i++) {
+                if (entries[i].DIR_Name[0] == 0x00) {
+                    free(buf);
+                    return;
+                }
+                if ((entries[i].DIR_Attr & ATTR_LONG_NAME_MASK) == ATTR_LONG_NAME) {
+                    extract_lfn_chars((LongDirEntry *)&entries[i], lfnBuf);
+                } else {
+                    process_dir_entry(fd, &entries[i], bs, depth, lfnBuf);
+                    memset(lfnBuf, 0, sizeof(lfnBuf));
+                }
+            }
+            curClus = read_fat_entry(fd, curClus, bs);
         }
-
-        DirEntry *entries = (DirEntry *)buf;
-        for (uint32_t i = 0; i < clusBytes / sizeof(DirEntry); i++) {
-            if (entries[i].DIR_Name[0] == 0x00) { free(buf); return; }
-            process_dir_entry(fd, &entries[i], bs, depth);
-        }
-        curClus = read_fat_entry(fd, curClus, bs);
+        free(buf);
     }
-    free(buf);
-}
 
 // Main entry point to parse arguments and route commands
 int main(int argc, char *argv[]) {
@@ -377,7 +408,9 @@ int main(int argc, char *argv[]) {
     if (strcmp(argv[2], "info") == 0) {
         print_drive_info(bs, fsi);
     } else if (strcmp(argv[2], "list") == 0) {
+        printf("\n-------------------------------------------- DIRECTORY LISTING --------------------------------------------\n");
         read_directory(fd, bs->BPB_RootClus, bs, 0);
+        printf("-------------------------------------------------------------------------------------------------------------\n\n");
     } else if (strcmp(argv[2], "get") == 0) {
         if (argc < 4) {
             fprintf(stderr, "Usage: %s <imagename> get <path>\n", argv[0]);
